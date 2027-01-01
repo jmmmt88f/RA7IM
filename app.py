@@ -1137,6 +1137,10 @@ class xCLF():
         while True:
             try:
                 xSeT.DaTa = xSeT.CliEnts.recv(1024)
+                # Clear per-packet state so malformed/unrelated packets cannot
+                # replay a previous command or reuse stale decoded JSON.
+                xSeT.InPuTMsG = ""
+                xSeT.DaTa_Pb2 = {}
 
                 if len(xSeT.DaTa) == 0:
                     try:
@@ -1153,22 +1157,29 @@ class xCLF():
                         xSeT.DaTa = xSeT.DaTa.replace(b"***", b"106")
 
                     try:
-                        xSeT.DaTa_Pb2 = json.loads(DeCode_PackEt_Safe(xSeT.DaTa.hex()[10:]))
-                        if '5' in xSeT.DaTa_Pb2 and 'data' in xSeT.DaTa_Pb2["5"]:
-                            if '8' in xSeT.DaTa_Pb2["5"]["data"]:
-                                xSeT.InPuTMsG = 'InPuT_sTarT'
-                            elif '4' in xSeT.DaTa_Pb2["5"]["data"] and 'data' in xSeT.DaTa_Pb2["5"]["data"]["4"]:
-                                xSeT.InPuTMsG = xSeT.DaTa_Pb2["5"]["data"]["4"]["data"]
-                            else:
-                                xSeT.InPuTMsG = ""
-                        else:
-                            xSeT.InPuTMsG = ""
-                    except Exception:
-                        xSeT.InPuTMsG = ""
+                        decoded = json.loads(DeCode_PackEt_Safe(xSeT.DaTa.hex()[10:]))
+                        xSeT.DaTa_Pb2 = decoded if isinstance(decoded, dict) else {}
+                    except Exception as decode_error:
+                        xSeT.DaTa_Pb2 = {}
+                        print(f"Packet decode skipped: {decode_error}")
 
-                    if '1' in xSeT.DaTa_Pb2["5"]["data"] and 'data' in xSeT.DaTa_Pb2["5"]["data"]["1"]:
-                        xSeT.DeCode_CliEnt_Uid = xSeT.DaTa_Pb2["5"]["data"]["1"]["data"]
-                        xSeT.CliEnt_Uid = EnC_Uid(xSeT.DeCode_CliEnt_Uid, Tp='Uid')
+                    root = xSeT.DaTa_Pb2.get("5", {})
+                    body = root.get("data", {}) if isinstance(root, dict) else {}
+                    if isinstance(body, dict):
+                        if "8" in body:
+                            xSeT.InPuTMsG = "InPuT_sTarT"
+                        else:
+                            message_field = body.get("4", {})
+                            if isinstance(message_field, dict) and "data" in message_field:
+                                xSeT.InPuTMsG = str(message_field.get("data") or "").strip()
+
+                        sender_field = body.get("1", {})
+                        if isinstance(sender_field, dict) and "data" in sender_field:
+                            xSeT.DeCode_CliEnt_Uid = str(sender_field.get("data") or "")
+                            if xSeT.DeCode_CliEnt_Uid:
+                                xSeT.CliEnt_Uid = EnC_Uid(xSeT.DeCode_CliEnt_Uid, Tp='Uid')
+                        else:
+                            xSeT.DeCode_CliEnt_Uid = ""
                     else:
                         xSeT.DeCode_CliEnt_Uid = ""
 
@@ -1192,7 +1203,7 @@ class xCLF():
                     xSeT.ReConnecT_Main(Token, tok, host, port, key, iv, host2, port2)
                     return
 
-                if xSeT.InPuTMsG in ("@start", "@help", "/help"):
+                if (xSeT.InPuTMsG or "").strip().lower() in ("@start", "@help", "/help", "!help", "help"):
                     with xSeT.socket_send_lock:
                         xSeT.CliEnts.send(xMsgPr(f'''                            
 [FFFFFF][B]تحويل وضع الفريق
