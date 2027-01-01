@@ -1137,6 +1137,10 @@ class xCLF():
         while True:
             try:
                 xSeT.DaTa = xSeT.CliEnts.recv(1024)
+                # Reset per-packet state so a non-chat packet cannot replay
+                # an old command or leave partially decoded data behind.
+                xSeT.InPuTMsG = ""
+                xSeT.DaTa_Pb2 = {}
 
                 if len(xSeT.DaTa) == 0:
                     try:
@@ -1148,29 +1152,39 @@ class xCLF():
                         ResTarT_BoT()
                         return
 
-                if len(xSeT.DaTa.hex()) > 4 and '1200' in xSeT.DaTa.hex()[0:4] and 900 > len(xSeT.DaTa.hex()) > 100:
+                packet_hex = xSeT.DaTa.hex()
+                # Decode chat packets by their header only. The old 100..900
+                # byte size gate discarded legitimate short/long chat messages.
+                if len(packet_hex) >= 10 and packet_hex[:4] == '1200':
                     if b"***" in xSeT.DaTa:
                         xSeT.DaTa = xSeT.DaTa.replace(b"***", b"106")
+                        packet_hex = xSeT.DaTa.hex()
 
                     try:
-                        xSeT.DaTa_Pb2 = json.loads(DeCode_PackEt_Safe(xSeT.DaTa.hex()[10:]))
-                        if '5' in xSeT.DaTa_Pb2 and 'data' in xSeT.DaTa_Pb2["5"]:
-                            if '8' in xSeT.DaTa_Pb2["5"]["data"]:
+                        decoded = json.loads(DeCode_PackEt_Safe(packet_hex[10:]))
+                        if isinstance(decoded, dict):
+                            xSeT.DaTa_Pb2 = decoded
+                        body = xSeT.DaTa_Pb2.get('5', {})
+                        body = body.get('data', {}) if isinstance(body, dict) else {}
+                        if isinstance(body, dict):
+                            if '8' in body:
                                 xSeT.InPuTMsG = 'InPuT_sTarT'
-                            elif '4' in xSeT.DaTa_Pb2["5"]["data"] and 'data' in xSeT.DaTa_Pb2["5"]["data"]["4"]:
-                                xSeT.InPuTMsG = xSeT.DaTa_Pb2["5"]["data"]["4"]["data"]
                             else:
-                                xSeT.InPuTMsG = ""
-                        else:
-                            xSeT.InPuTMsG = ""
-                    except Exception:
+                                message_field = body.get('4', {})
+                                if isinstance(message_field, dict):
+                                    message = message_field.get('data', '')
+                                    if isinstance(message, str):
+                                        xSeT.InPuTMsG = message.strip()
+                            sender_field = body.get('1', {})
+                            if isinstance(sender_field, dict) and sender_field.get('data') is not None:
+                                xSeT.DeCode_CliEnt_Uid = str(sender_field['data'])
+                                xSeT.CliEnt_Uid = EnC_Uid(xSeT.DeCode_CliEnt_Uid, Tp='Uid')
+                    except Exception as decode_error:
+                        # Ignore packets that are not valid chat JSON; keep the
+                        # connection alive for the next packet.
+                        print(f"Chat packet decode skipped: {type(decode_error).__name__}")
                         xSeT.InPuTMsG = ""
-
-                    if '1' in xSeT.DaTa_Pb2["5"]["data"] and 'data' in xSeT.DaTa_Pb2["5"]["data"]["1"]:
-                        xSeT.DeCode_CliEnt_Uid = xSeT.DaTa_Pb2["5"]["data"]["1"]["data"]
-                        xSeT.CliEnt_Uid = EnC_Uid(xSeT.DeCode_CliEnt_Uid, Tp='Uid')
-                    else:
-                        xSeT.DeCode_CliEnt_Uid = ""
+                        xSeT.DaTa_Pb2 = {}
 
                 if xSeT.InPuTMsG.startswith('InPuT_sTarT'):
                     with xSeT.socket_send_lock:
@@ -1232,9 +1246,7 @@ class xCLF():
 [FFFFFF][B]✦ إيقاف الموسيقى والخروج من السكواد
 [FF4081]@stopsong
 ''', 2, xSeT.DeCode_CliEnt_Uid, xSeT.DeCode_CliEnt_Uid, key, iv))
-                    time.sleep(0.5)
-                    xSeT.ReConnecT_Main(Token, tok, host, port, key, iv, host2, port2)
-                    return
+                    continue
 
                 music_text = (xSeT.InPuTMsG or '').strip()
                 music_lower = music_text.lower()
